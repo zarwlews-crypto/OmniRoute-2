@@ -6,6 +6,7 @@ import { isValidationFailure, validateBody } from "@/shared/validation/helpers";
 import { sanitizeErrorMessage, buildErrorBody } from "@omniroute/open-sse/utils/error.ts";
 
 const copilotRequestSchema = z.object({
+  mode: z.enum(["copilot", "chief-of-staff"]).default("copilot"),
   messages: z
     .array(
       z.object({
@@ -23,7 +24,7 @@ const copilotRequestSchema = z.object({
  * Accepts user messages about OmniRoute configuration and returns
  * tool-based responses + AI guidance.
  *
- * Body: { messages: [{ role: "user"|"assistant"|"system", content: string }] }
+ * Body: { mode?: "copilot"|"chief-of-staff", messages: [{ role: "user"|"assistant"|"system", content: string }] }
  */
 export async function POST(request: Request) {
   const authError = await requireManagementAuth(request);

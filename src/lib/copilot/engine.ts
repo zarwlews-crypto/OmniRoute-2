@@ -7,6 +7,14 @@
  */
 
 import { getCopilotSystemPrompt } from "./systemPrompt";
+import {
+  CHIEF_OF_STAFF_SCOPE_NOTE,
+  getChiefOfStaffConfirmationMessage,
+  getChiefOfStaffStarterResponse,
+  getConfirmedInstruction,
+  normalizeCopilotMode,
+  requiresChiefOfStaffConfirmation,
+} from "./chiefOfStaff";
 import { requireCredentialForManagementScopedKey } from "@/lib/api/requireManagementAuth";
 import { hasManageScope } from "@/shared/constants/managementScopes";
 import {
@@ -26,6 +34,7 @@ export interface CopilotMessage {
 
 export interface CopilotRequest {
   messages: CopilotMessage[];
+  mode?: "copilot" | "chief-of-staff";
 }
 
 export interface CopilotResponse {
@@ -346,9 +355,53 @@ export async function processCopilotChat(
     return { message: "No user message found." };
   }
 
-  const userText = lastMessage.content.trim();
+  const rawUserText = lastMessage.content.trim();
+  const mode = normalizeCopilotMode(request.mode);
+  const confirmedInstruction =
+    mode === "chief-of-staff" ? getConfirmedInstruction(rawUserText) : null;
+  const userText = confirmedInstruction ?? rawUserText;
   if (!userText) {
     return { message: "Please provide a message." };
+  }
+
+  if (
+    mode === "chief-of-staff" &&
+    (/\b(?:send|message|deploy|publish)\b|\bemail\s+(?:the|to|a|an)\b/i.test(userText) ||
+      /\b(?:create|update|open|merge|close|delete|comment on|label)\b.{0,60}\b(?:github|issue|pull request|pr)\b/i.test(
+        userText
+      ))
+  ) {
+    return {
+      message:
+        `I don't have a connected integration for that action in this instance, so I can't ` +
+        `inspect or perform it. You can connect an appropriate tool separately; I won't ` +
+        `claim it was done.\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}`,
+    };
+  }
+
+  if (
+    mode === "chief-of-staff" &&
+    /\b(?:briefing|situation(?:al)? awareness|daily brief)\b/i.test(userText)
+  ) {
+    const providersTool = getCopilotTool("listProviders");
+    const combosTool = getCopilotTool("listCombos");
+    if (!providersTool || !combosTool) {
+      return { message: getChiefOfStaffStarterResponse() };
+    }
+
+    const [providers, combos] = await Promise.all([
+      providersTool.handler({}),
+      combosTool.handler({}),
+    ]);
+    return {
+      message:
+        `## OmniRoute briefing\n\n### Configured providers\n${providers}\n\n` +
+        `### Routing combos\n${combos}\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}`,
+      toolCalls: [
+        { name: "listProviders", args: {}, result: providers },
+        { name: "listCombos", args: {}, result: combos },
+      ],
+    };
   }
 
   // Classify intent
@@ -358,17 +411,25 @@ export async function processCopilotChat(
     // No tool match — check knowledge base
     const knowledge = getKnowledgeResponse(userText);
     if (knowledge) {
-      return { message: knowledge };
+      return {
+        message:
+          mode === "chief-of-staff" ? `${knowledge}\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}` : knowledge,
+      };
     }
     // Fallback: respond with help
     return {
-      message: `I understand you want help with OmniRoute.\n\n${getHelpResponse()}`,
+      message:
+        mode === "chief-of-staff"
+          ? getChiefOfStaffStarterResponse()
+          : `I understand you want help with OmniRoute.\n\n${getHelpResponse()}`,
     };
   }
 
   // Handle help separately
   if (intent.tool === "help") {
-    return { message: getHelpResponse() };
+    return {
+      message: mode === "chief-of-staff" ? getChiefOfStaffStarterResponse() : getHelpResponse(),
+    };
   }
 
   // Handle tools that need more info from the user
@@ -381,13 +442,26 @@ export async function processCopilotChat(
 3. **Targets** — the providers/models in order
 
 You can tell me something like:
-> Create a combo named "fallback-claude" with strategy priority and targets: [{"provider":"claude-code","model":"claude-sonnet-4"},{"provider":"openai","model":"gpt-4o"}]`,
+> Create a combo named "fallback-claude" with strategy priority and targets: [{"provider":"claude-code","model":"claude-sonnet-4"},{"provider":"openai","model":"gpt-4o"}]${
+        mode === "chief-of-staff" ? `\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}` : ""
+      }`,
     };
+  }
+
+  if (
+    mode === "chief-of-staff" &&
+    requiresChiefOfStaffConfirmation(intent.tool) &&
+    !confirmedInstruction
+  ) {
+    return { message: getChiefOfStaffConfirmationMessage(userText) };
   }
 
   // Handle createApiKey — extract name from sentence
   if (intent.tool === "createApiKey") {
-    return handleCreateApiKey(userText, httpRequest);
+    const response = await handleCreateApiKey(userText, httpRequest);
+    return mode === "chief-of-staff"
+      ? { ...response, message: `${response.message}\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}` }
+      : response;
   }
 
   // Handle CLI executor — pass the full command
@@ -397,7 +471,7 @@ You can tell me something like:
 
     const result = await tool.handler(intent.args);
     return {
-      message: result,
+      message: mode === "chief-of-staff" ? `${result}\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}` : result,
       toolCalls: [{ name: "runOmniRouteCli", args: intent.args, result }],
     };
   }
@@ -411,7 +485,7 @@ You can tell me something like:
 
   const result = await tool.handler(intent.args);
   return {
-    message: result,
+    message: mode === "chief-of-staff" ? `${result}\n\n${CHIEF_OF_STAFF_SCOPE_NOTE}` : result,
     toolCalls: [{ name: intent.tool, args: intent.args, result }],
   };
 }
