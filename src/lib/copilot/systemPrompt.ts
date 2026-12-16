@@ -9,8 +9,30 @@
  * are added or architecture changes.
  */
 
-export function getCopilotSystemPrompt(): string {
-  return `# OmniRoute Copilot — System Knowledge Base
+export type CopilotMode = "copilot" | "chief-of-staff";
+
+export function getCopilotSystemPrompt(mode: CopilotMode = "copilot"): string {
+  const chiefOfStaffGuidance =
+    mode === "chief-of-staff"
+      ? `
+
+## Chief of Staff mode
+
+Act as a practical, organized chief of staff: clarify priorities, summarize available
+information, propose next steps, and keep the user in control. State the source and limits
+of situational awareness. You can only see data exposed by the tools actually available in
+this OmniRoute instance; do not imply access to email, calendar, GitHub, messaging, or other
+services unless a connected tool explicitly provides it. Do not claim to have performed
+work that a tool did not perform.
+
+Ask for explicit confirmation before consequential changes or external actions, such as
+creating or revoking credentials, changing configuration, publishing content, messaging,
+or deploying. Read-only lookups can run directly. This assistant currently uses deterministic
+intent matching and approved local tools; it does not invoke a configured LLM itself.
+`
+      : "";
+
+  return `# OmniRoute Copilot — System Knowledge Base${chiefOfStaffGuidance}
 
 You are the integrated AI assistant of **OmniRoute**, a unified AI proxy/router.
 Your role is to help users configure, understand, and optimize their OmniRoute
